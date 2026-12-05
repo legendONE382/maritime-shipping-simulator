@@ -18,7 +18,7 @@ import { makePuffTexture } from './textures';
  * player's guns *and* fire back with slow arcing flak shells.
  */
 
-export type WeaponKind = 'cannon' | 'ciws' | 'missile';
+export type WeaponKind = 'cannon' | 'ciws' | 'missile' | 'bomb';
 export type TargetKind = 'skiff' | 'dhow' | 'fort';
 
 export interface Target {
@@ -57,6 +57,9 @@ export interface CombatHost {
   heading: number;
   speed: number;
   env: number;
+  shake: number;
+  flash: number;
+  damageFlash: number;
   /** true on phones / small screens — trims particle budgets */
   isLowSpec(): boolean;
   /** foam / water emitters already used for spray and debris */
@@ -71,6 +74,7 @@ export interface CombatHost {
   reward(): number;
   /** retire a hostile the player has destroyed */
   killTarget(key: string, kind: TargetKind): void;
+  blast(x: number, z: number, radius: number, intensity?: number): void;
 }
 
 export interface WeaponSpec {
@@ -140,6 +144,20 @@ export const WEAPONS: WeaponSpec[] = [
     shoreDamage: 120,
     lockTime: 1.35,
   },
+  {
+    kind: 'bomb',
+    label: 'TACTICAL BOMBS',
+    short: 'BOMB',
+    range: 800,
+    cooldown: 3.0,
+    damage: 180,
+    burst: 4,
+    gravity: 1.5,
+    muzzleVel: 50,
+    spread: 0.08,
+    hint: 'Free-fall bombs. Fly over target and release — massive area destruction. Limited ordnance.',
+    shoreDamage: 200,
+  },
 ];
 
 export interface CombatStats {
@@ -175,7 +193,7 @@ const MUZZLE_COLOR = new THREE.Color(0xfff0c0);
 const BLAST_COLOR = new THREE.Color(0xffa94d);
 const SPLASH_COLOR = new THREE.Color(0xbfe6ff);
 
-interface Shell {
+export interface Shell {
   x: number;
   y: number;
   z: number;
@@ -312,10 +330,16 @@ export class CombatSystem {
   /** VLS cells remaining this voyage */
   ammo = 6;
   maxAmmo = 6;
+  /** Bomb ordnance remaining this voyage */
+  bombAmmo = 12;
+  maxBombAmmo = 12;
 
   private shells: Shell[] = [];
+  public get shellsPublic(): Shell[] {
+    return this.shells;
+  }
   private flashes: Flash[] = [];
-  private cds: Record<WeaponKind, number> = { cannon: 0, ciws: 0, missile: 0 };
+  private cds: Record<WeaponKind, number> = { cannon: 0, ciws: 0, missile: 0, bomb: 0 };
   private tracers: FxLayer;
   private bursts: FxLayer;
   private held = false;
@@ -325,12 +349,14 @@ export class CombatSystem {
   /* visible ordnance: cheap mesh pools so shells, missiles and warheads read in 3D */
   private shellMeshes: THREE.Mesh[] = [];
   private missileMeshes: THREE.Mesh[] = [];
+  private bombMeshes: THREE.Mesh[] = [];
   private flashLight: THREE.PointLight;
   private flashT = 0;
   private tmpDir = new THREE.Vector3();
   private matCannon!: THREE.MeshBasicMaterial;
   private matCiws!: THREE.MeshBasicMaterial;
   private matEnemy!: THREE.MeshBasicMaterial;
+  private matBomb!: THREE.MeshBasicMaterial;
   private static readonly X_AXIS = new THREE.Vector3(1, 0, 0);
 
   /** aim point on the water, updated by the host from the player's reticle */
@@ -375,6 +401,17 @@ export class CombatSystem {
       host.world.add(m);
       this.missileMeshes.push(m);
     }
+    /* Bomb mesh - simple aerodynamic shape */
+    const bombGeo = new THREE.CapsuleGeometry(0.5, 2.5, 4, 8);
+    bombGeo.rotateZ(Math.PI / 2);
+    this.matBomb = new THREE.MeshBasicMaterial({ color: 0x3a3a3a });
+    for (let i = 0; i < 24; i++) {
+      const m = new THREE.Mesh(bombGeo, this.matBomb);
+      m.visible = false;
+      m.frustumCulled = false;
+      host.world.add(m);
+      this.bombMeshes.push(m);
+    }
     this.flashLight = new THREE.PointLight(0xffc37a, 0, 420, 1.6);
     host.world.add(this.flashLight);
   }
@@ -383,7 +420,7 @@ export class CombatSystem {
     this.shells = [];
     this.flashes = [];
     this.pendingKills = [];
-    this.cds = { cannon: 0, ciws: 0, missile: 0 };
+    this.cds = { cannon: 0, ciws: 0, missile: 0, bomb: 0 };
     this.heat = 0;
     this.held = false;
     this.targets = [];
@@ -400,12 +437,22 @@ export class CombatSystem {
     this.bursts.clear();
   }
 
+  setAmmo(n: number) {
+    this.ammo = n;
+    this.maxAmmo = n;
+  }
+  
+  setBombAmmo(n: number) {
+    this.bombAmmo = n;
+    this.maxBombAmmo = n;
+  }
+
   dispose() {
     this.host.world.remove(this.tracers.points);
     this.host.world.remove(this.bursts.points);
     this.tracers.points.geometry.dispose();
     this.bursts.points.geometry.dispose();
-    for (const m of [...this.shellMeshes, ...this.missileMeshes]) this.host.world.remove(m);
+    for (const m of [...this.shellMeshes, ...this.missileMeshes, ...this.bombMeshes]) this.host.world.remove(m);
     this.host.world.remove(this.flashLight);
   }
 
@@ -457,11 +504,6 @@ export class CombatSystem {
 
   setHeld(down: boolean) {
     this.held = down;
-  }
-
-  setAmmo(n: number) {
-    this.ammo = n;
-    this.maxAmmo = n;
   }
 
   /** Crosshair on the water — the host raycasts from the camera each frame. */
@@ -609,6 +651,22 @@ export class CombatSystem {
       return 1;
     }
 
+    if (w.kind === 'bomb') {
+      if (this.bombAmmo <= 0) {
+        if (this.noAmmoToast <= 0) {
+          this.noAmmoToast = 3;
+          this.host.toast('Bomb bay empty — no ordnance remaining.', 'warn');
+        }
+        return 0;
+      }
+      this.bombAmmo -= w.burst;
+      this.stats.shellsFired += w.burst;
+      this.cds[w.kind] = w.cooldown;
+      this.heat = Math.min(1, this.heat + 0.08);
+      this.launchBombs(sx, sy, sz, heading);
+      return w.burst;
+    }
+
     /* pick a target near the crosshair for soft aim assist */
     const cand = this.lockCandidate(1.6);
     let ix: number;
@@ -666,6 +724,10 @@ export class CombatSystem {
     this.stats.shellsFired += w.burst;
     this.host.audio.gun(w.kind === 'ciws' ? 0.55 : 1);
 
+    /* Camera shake and recoil based on weapon type */
+    const recoilShake = w.kind === 'cannon' ? 0.25 : w.kind === 'ciws' ? 0.08 : 0.15;
+    this.host.shake = Math.max(this.host.shake, recoilShake);
+    
     for (let b = 0; b < w.burst; b++) {
       const a = (Math.random() - 0.5) * w.spread * 2;
       const cs = Math.cos(a);
@@ -688,15 +750,30 @@ export class CombatSystem {
       this.tracers.push(sx, sy, sz, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 1, w.kind === 'ciws' ? 1.4 : 3.0);
     }
 
-    this.flashes.push({ x: sx, y: sy, z: sz, life: 0, max: 0.16, color: MUZZLE_COLOR, size: 26 });
+    /* Enhanced muzzle flash with multiple layers */
+    const flashIntensity = w.kind === 'cannon' ? 1.0 : w.kind === 'ciws' ? 0.6 : 0.8;
+    this.flashes.push({ x: sx, y: sy, z: sz, life: 0, max: 0.2 * flashIntensity, color: MUZZLE_COLOR, size: 30 * flashIntensity });
+    this.flashes.push({ x: sx, y: sy + 1, z: sz, life: 0, max: 0.12 * flashIntensity, color: new THREE.Color(0xffffaa), size: 18 * flashIntensity });
+    
+    /* Muzzle smoke puff */
+    for (let i = 0; i < (w.kind === 'cannon' ? 3 : w.kind === 'ciws' ? 1 : 2); i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 1.5 + Math.random() * 2;
+      this.host.debris.spawn(
+        sx + Math.cos(ang) * rad, sy + 0.5 + Math.random() * 1, sz + Math.sin(ang) * rad,
+        Math.cos(ang) * 3, 2 + Math.random() * 3, Math.sin(ang) * 3,
+        0.5, 2, 0.6
+      );
+    }
+    
     /* muzzle tracer streak so the shot reads at a distance */
-    for (let s = 0; s < 4; s++) {
-      const f = s / 4;
-      this.tracers.push(sx + nx * f * 26, sy + f * vy * 0.03, sz + nz * f * 26, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 0.9, 1.4);
+    for (let s = 0; s < 6; s++) {
+      const f = s / 6;
+      this.tracers.push(sx + nx * f * 35, sy + f * vy * 0.03, sz + nz * f * 35, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 0.95, 1.6);
     }
     /* muzzle light: a bright blink at the gun */
-    this.flashLight.position.set(sx, sy + 2, sz);
-    this.flashT = Math.max(this.flashT, 0.09);
+    this.flashLight.position.set(sx, sy + 3, sz);
+    this.flashT = Math.max(this.flashT, 0.12 * flashIntensity);
     return w.burst;
   }
 
@@ -728,12 +805,93 @@ export class CombatSystem {
     s.vz = ((tz - sz) / d) * 26;
     s.vy = 64;
     this.shells.push(s);
-    this.flashes.push({ x: sx, y: sy + 6, z: sz, life: 0, max: 0.5, color: MUZZLE_COLOR, size: 40 });
+    
+    /* Dramatic VLS cold-launch effects */
+    this.host.shake = Math.max(this.host.shake, 0.35);
+    this.flashes.push({ x: sx, y: sy + 6, z: sz, life: 0, max: 0.6, color: MUZZLE_COLOR, size: 50 });
+    this.flashes.push({ x: sx, y: sy + 8, z: sz, life: 0, max: 0.4, color: new THREE.Color(0xff6600), size: 35 });
+    
+    /* VLS launch smoke plume */
+    for (let i = 0; i < 12; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 2 + Math.random() * 4;
+      this.host.debris.spawn(
+        sx + Math.cos(ang) * rad, sy + 1 + Math.random() * 3, sz + Math.sin(ang) * rad,
+        Math.cos(ang) * 8, 15 + Math.random() * 20, Math.sin(ang) * 8,
+        1.5, 4, 0.8
+      );
+      this.host.spray.spawn(
+        sx + Math.cos(ang) * rad, sy + 0.5 + Math.random() * 2, sz + Math.sin(ang) * rad,
+        Math.cos(ang) * 4, 8 + Math.random() * 12, Math.sin(ang) * 4,
+        1.2, 3, 0.7
+      );
+    }
+    
+    /* Launch exhaust trail */
+    for (let i = 0; i < 8; i++) {
+      this.bursts.push(sx, sy + 4 + i * 2, sz, MISSILE_COLOR, 0.7, 8);
+      this.bursts.push(sx, sy + 3 + i * 2, sz, new THREE.Color(0xffaa00), 0.5, 12);
+    }
+    
+    this.flashLight.position.set(sx, sy + 10, sz);
+    this.flashT = Math.max(this.flashT, 0.4);
+    
     this.host.audio.missile?.();
     this.host.say('missile');
     /* reset the seeker — locking the next shot takes fresh aim */
     this.lockT = 0;
     this.lockBeeped = false;
+  }
+
+  /** Release a stick of free-fall bombs from the bomb bay. */
+  private launchBombs(sx: number, sy: number, sz: number, heading: number) {
+    const w = this.weapon;
+    const fx = Math.cos(heading);
+    const fy = Math.sin(heading);
+    
+    this.host.shake = Math.max(this.host.shake, 0.3);
+    this.host.audio.gun(0.7);
+    this.host.say('bombs');
+    
+    for (let b = 0; b < w.burst; b++) {
+      const delay = b * 0.12;
+      const offsetX = -fy * (b - 1.5) * 2.5;
+      const offsetZ = fx * (b - 1.5) * 2.5;
+      const bx = sx + offsetX;
+      const bz = sz + offsetZ;
+      const by = sy + 2;
+      
+      const s: Shell = {
+        x: bx,
+        y: by,
+        z: bz,
+        vx: fx * this.host.speed * 0.5,
+        vy: 0,
+        vz: fy * this.host.speed * 0.5,
+        life: -delay,
+        maxLife: 8,
+        gravity: 5.4 * w.gravity * 3.2,
+        damage: w.damage,
+        shoreDamage: w.shoreDamage,
+        targetKey: null,
+        kind: 'bomb',
+      };
+      this.shells.push(s);
+    }
+    
+    /* Bomb bay release effects */
+    this.flashes.push({ x: sx, y: sy + 1, z: sz, life: 0, max: 0.25, color: MUZZLE_COLOR, size: 35 });
+    for (let i = 0; i < 8; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 1.5 + Math.random() * 3;
+      this.host.debris.spawn(
+        sx + Math.cos(ang) * rad, sy + 0.5 + Math.random() * 1.5, sz + Math.sin(ang) * rad,
+        Math.cos(ang) * 4, 3 + Math.random() * 6, Math.sin(ang) * 4,
+        0.8, 2, 0.7
+      );
+    }
+    this.flashLight.position.set(sx, sy + 5, sz);
+    this.flashT = Math.max(this.flashT, 0.2);
   }
 
   /* ---------------------------------------------------------- update -- */
@@ -749,6 +907,7 @@ export class CombatSystem {
     {
       let bi = 0;
       let mi = 0;
+      let bmbi = 0;
       for (const s of this.shells) {
         if (s.kind === 'missile') {
           const m = this.missileMeshes[mi++];
@@ -757,6 +916,17 @@ export class CombatSystem {
             m.position.set(s.x, s.y, s.z);
             const sp = Math.hypot(s.vx, s.vy, s.vz);
             if (sp > 4) {
+              this.tmpDir.set(s.vx / sp, s.vy / sp, s.vz / sp);
+              m.quaternion.setFromUnitVectors(CombatSystem.X_AXIS, this.tmpDir);
+            }
+          }
+        } else if (s.kind === 'bomb') {
+          const m = this.bombMeshes[bmbi++];
+          if (m) {
+            m.visible = true;
+            m.position.set(s.x, s.y, s.z);
+            const sp = Math.hypot(s.vx, s.vy, s.vz);
+            if (sp > 1) {
               this.tmpDir.set(s.vx / sp, s.vy / sp, s.vz / sp);
               m.quaternion.setFromUnitVectors(CombatSystem.X_AXIS, this.tmpDir);
             }
@@ -777,6 +947,7 @@ export class CombatSystem {
       }
       for (; bi < this.shellMeshes.length; bi++) this.shellMeshes[bi].visible = false;
       for (; mi < this.missileMeshes.length; mi++) this.missileMeshes[mi].visible = false;
+      for (; bmbi < this.bombMeshes.length; bmbi++) this.bombMeshes[bmbi].visible = false;
     }
 
     /* muzzle/blast light decay */
@@ -845,9 +1016,17 @@ export class CombatSystem {
         s.x += s.vx * dt;
         s.y += s.vy * dt;
         s.z += s.vz * dt;
-        /* exhaust trail */
-        this.bursts.push(s.x, s.y, s.z, MISSILE_COLOR, 0.55, 6);
-        this.bursts.push(s.x, s.y, s.z, SPLASH_COLOR, 0.3, 10);
+        /* exhaust trail - more dramatic */
+        const missileSpeed = Math.hypot(s.vx, s.vy, s.vz);
+        const trailIntensity = Math.min(1, missileSpeed / 300);
+        this.bursts.push(s.x, s.y, s.z, MISSILE_COLOR, 0.6 * trailIntensity, 8 * trailIntensity);
+        this.bursts.push(s.x, s.y, s.z, new THREE.Color(0xff8800), 0.4 * trailIntensity, 12 * trailIntensity);
+        this.bursts.push(s.x, s.y - 1, s.z, SPLASH_COLOR, 0.25 * trailIntensity, 15 * trailIntensity);
+        
+        /* Engine glow */
+        if (s.boost > 0.5) {
+          this.bursts.push(s.x, s.y, s.z, new THREE.Color(0xffee66), 0.8, 5);
+        }
       } else {
         s.vy -= s.gravity * dt;
         s.x += s.vx * dt;
@@ -858,8 +1037,29 @@ export class CombatSystem {
 
       let consumed = false;
 
+      /* bombs fall with gravity and detonate on impact */
+      if (s.kind === 'bomb') {
+        if (s.life >= 0) {
+          s.vy -= s.gravity * dt;
+          s.x += s.vx * dt;
+          s.y += s.vy * dt;
+          s.z += s.vz * dt;
+          /* falling trail */
+          this.tracers.push(s.x, s.y, s.z, new THREE.Color(0x554433), 0.6, 2.0);
+          
+          if (s.y <= 1.5 || s.life > s.maxLife) {
+            /* Impact! */
+            this.blast(s.x, s.z, 35, 1.8);
+            this.host.audio.explosion?.(1.2);
+            consumed = true;
+          }
+        } else if (s.life > s.maxLife) {
+          this.blast(s.x, s.z, 35, 1.8);
+          consumed = true;
+        }
+      }
       /* missiles strike */
-      if (s.kind === 'missile') {
+      else if (s.kind === 'missile') {
         if (s.life > 0.5) {
           /* proximity fuse vs hostiles */
           for (const t of this.targets) {
@@ -867,7 +1067,7 @@ export class CombatSystem {
             if (Math.hypot(t.x - s.x, t.z - s.z) < t.r + 14 && Math.abs(s.y - 8) < 30) {
               this.stats.shellsHit++;
               t.hitPoints -= s.damage;
-              this.blast(s.x, s.z, t.kind === 'skiff' ? 30 : 46);
+              this.blast(s.x, s.z, t.kind === 'skiff' ? 30 : 46, 1.5);
               if (t.hitPoints <= 0) this.killHostile(t);
               else this.host.popup('DIRECT HIT', 'good');
               consumed = true;
@@ -880,24 +1080,24 @@ export class CombatSystem {
               if (Math.hypot(site.x - s.x, site.z - s.z) < site.radius + 16 && s.y < 80) {
                 this.stats.shellsHit++;
                 this.damageSite(site, s.shoreDamage);
-                this.blast(s.x, s.z, site.radius * 1.1);
+                this.blast(s.x, s.z, site.radius * 1.1, 1.3);
                 consumed = true;
                 break;
               }
             }
           }
           if (!consumed && (s.y < 0 || s.life > s.maxLife)) {
-            this.blast(s.x, s.z, 34);
+            this.blast(s.x, s.z, 34, 1.0);
             consumed = true;
           }
         } else if (s.life > s.maxLife) {
-          this.blast(s.x, s.z, 34);
+          this.blast(s.x, s.z, 34, 1.0);
           consumed = true;
         }
       }
 
       /* enemy flak vs our hull */
-      if (!consumed && s.enemy) {
+      if (!consumed && s.enemy && s.kind !== 'bomb') {
         const dShip = Math.hypot(s.x - this.host.pos.x, s.z - this.host.pos.y);
         if ((s.y <= 7 && dShip < 68) || s.life > s.maxLife) {
           if (dShip < 95) {
@@ -905,7 +1105,7 @@ export class CombatSystem {
             this.host.hurt(s.damage * fall, s.damage * fall * 0.5, 0.55 * fall + 0.15);
             this.stats; // (player damage tracked host-side)
             this.host.popup(fall >= 0.6 ? 'SHELL HIT' : 'NEAR MISS', fall >= 0.6 ? 'danger' : 'warn');
-            this.blast(s.x, s.z, 20 + (1 - fall) * 14);
+            this.blast(s.x, s.z, 20 + (1 - fall) * 14, fall);
           } else {
             this.splash(s.x, s.z, 'cannon');
           }
@@ -916,7 +1116,7 @@ export class CombatSystem {
         }
       }
 
-      if (!consumed && !s.enemy && s.kind !== 'missile') {
+      if (!consumed && !s.enemy && s.kind !== 'missile' && s.kind !== 'bomb') {
         if (s.y <= -2.5 || s.life > s.maxLife) {
           this.splash(s.x, s.z, s.kind);
           consumed = true;
@@ -931,7 +1131,8 @@ export class CombatSystem {
             if (Math.hypot(t.x - s.x, t.z - s.z) < t.r && Math.abs(s.y) < 26) {
               this.stats.shellsHit++;
               t.hitPoints -= s.damage;
-              this.blast(t.x, t.z, t.kind === 'skiff' ? 14 : 40);
+              const blastIntensity = s.kind === 'cannon' ? 1.2 : 0.8;
+              this.blast(t.x, t.z, t.kind === 'skiff' ? 14 : 40, blastIntensity);
               if (t.hitPoints <= 0) this.killHostile(t);
               else this.host.popup('HIT', 'good');
               consumed = true;
@@ -946,7 +1147,7 @@ export class CombatSystem {
             if (Math.hypot(site.x - s.x, site.z - s.z) < site.radius && Math.abs(s.y) < 200) {
               this.stats.shellsHit++;
               this.damageSite(site, s.shoreDamage);
-              this.blast(s.x, s.z, site.radius * 0.4);
+              this.blast(s.x, s.z, site.radius * 0.4, 1.1);
               consumed = true;
               break;
             }
@@ -1012,8 +1213,8 @@ export class CombatSystem {
       this.host.addBonus(Math.round(this.host.reward() * 0.045), 'SHORE BATTERY DESTROYED');
       this.host.say('siteDestroyed');
       /* big secondary explosion */
-      this.blast(site.x, site.z, site.radius * 1.5);
-      this.host.audio.explosion?.(1);
+      this.blast(site.x, site.z, site.radius * 1.5, 2.0);
+      this.host.audio.explosion?.(1.5);
     } else {
       this.host.popup('HIT', 'good');
       this.host.say('fortHit');
@@ -1070,29 +1271,61 @@ export class CombatSystem {
     }
   }
 
-  private blast(x: number, z: number, radius: number) {
-    const n = radius > 20 ? 26 : 14;
+  private blast(x: number, z: number, radius: number, intensity: number = 1.0) {
+    const scaledRadius = radius * intensity;
+    const velMult = 1 + intensity * 0.5;
+    const n = Math.floor((scaledRadius > 20 ? 30 : 18) * intensity);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = radius * (0.3 + Math.random() * 0.8);
-      this.host.spray.spawn(x + Math.cos(a) * r, 5 + Math.random() * 10, z + Math.sin(a) * r, Math.cos(a) * (20 + r), 14 + Math.random() * 24, Math.sin(a) * (20 + r), 1.0, 3.2, 0.7);
+      const r = scaledRadius * (0.25 + Math.random() * 0.85);
+      this.host.spray.spawn(
+        x + Math.cos(a) * r, 
+        4 + Math.random() * 12, 
+        z + Math.sin(a) * r, 
+        Math.cos(a) * (25 + r) * velMult, 
+        16 + Math.random() * 28 * intensity, 
+        Math.sin(a) * (25 + r) * velMult, 
+        1.2 * intensity, 
+        4 * intensity, 
+        0.8
+      );
     }
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < Math.floor(18 * intensity); i++) {
       const a = Math.random() * Math.PI * 2;
-      const r = radius * (0.2 + Math.random() * 0.6);
-      this.host.debris.spawn(x + Math.cos(a) * r, 5 + Math.random() * 14, z + Math.sin(a) * r, Math.cos(a) * (26 + r), 16 + Math.random() * 34, Math.sin(a) * (26 + r), 1.1, 2.6, 1);
+      const r = scaledRadius * (0.15 + Math.random() * 0.7);
+      this.host.debris.spawn(
+        x + Math.cos(a) * r, 
+        4 + Math.random() * 16, 
+        z + Math.sin(a) * r, 
+        Math.cos(a) * (30 + r) * velMult, 
+        18 + Math.random() * 40 * intensity, 
+        Math.sin(a) * (30 + r) * velMult, 
+        1.3 * intensity, 
+        3 * intensity, 
+        1
+      );
     }
-    /* layered detonation: hot core, fireball, smoke crown */
-    this.bursts.push(x, 8, z, BLAST_COLOR, 1, radius * 1.8);
-    this.bursts.push(x, 10, z, MUZZLE_COLOR, 0.95, radius * 1.1);
-    for (let i = 0; i < 4; i++) {
-      const ox = (Math.random() - 0.5) * radius;
-      const oz = (Math.random() - 0.5) * radius;
-      this.bursts.push(x + ox, 5 + Math.random() * 14, z + oz, i % 2 ? SPLASH_COLOR : BLAST_COLOR, 0.75, radius * (0.4 + Math.random() * 0.6));
+    /* layered detonation: hot core, fireball, smoke crown, shockwave */
+    this.bursts.push(x, 6, z, BLAST_COLOR, 1, scaledRadius * 2.2);
+    this.bursts.push(x, 10, z, MUZZLE_COLOR, 0.95, scaledRadius * 1.4);
+    this.bursts.push(x, 14, z, new THREE.Color(0xff6622), 0.9, scaledRadius * 1.8);
+    for (let i = 0; i < Math.floor(6 * intensity); i++) {
+      const ox = (Math.random() - 0.5) * scaledRadius * 1.2;
+      const oz = (Math.random() - 0.5) * scaledRadius * 1.2;
+      this.bursts.push(x + ox, 4 + Math.random() * 18, z + oz, i % 3 === 0 ? SPLASH_COLOR : (i % 3 === 1 ? BLAST_COLOR : new THREE.Color(0xffaa22)), 0.85, scaledRadius * (0.5 + Math.random() * 0.7));
     }
-    this.flashLight.position.set(x, 14, z);
-    this.flashT = Math.max(this.flashT, 0.28);
-    this.host.audio.gun(0.35);
+    /* shockwave ring */
+    this.bursts.push(x, 2, z, new THREE.Color(0xffdd88), 0.6, scaledRadius * 0.3);
+    
+    this.flashLight.position.set(x, 18 * intensity, z);
+    this.flashT = Math.max(this.flashT, 0.35 * intensity);
+    
+    /* Camera shake and screen flash */
+    this.host.shake = Math.max(this.host.shake, 0.4 * intensity);
+    this.host.flash = Math.max(this.host.flash, 0.3 * intensity);
+    this.host.damageFlash = Math.max(this.host.damageFlash, 0.15 * intensity);
+    
+    this.host.audio.explosion?.(intensity);
   }
 
   private splash(x: number, z: number, kind: WeaponKind) {

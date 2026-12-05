@@ -32,6 +32,7 @@ const MARKER_STYLE: Record<MarkerType, { color: string; glyph: string }> = {
   whale: { color: '#93c5fd', glyph: '◒' },
   raft: { color: '#fb923c', glyph: '◉' },
   storm: { color: '#a78bfa', glyph: '◍' },
+  aircraft: { color: '#ff6b6b', glyph: '✈' },
 };
 
 const CONTACT_COLOR: Record<ContactType, string> = {
@@ -51,6 +52,7 @@ const CONTACT_COLOR: Record<ContactType, string> = {
   wp: '#63ffb0',
   port: '#ffe07a',
   raft: '#fb923c',
+  aircraft: '#ff6b6b',
 };
 
 const CARDINAL: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
@@ -428,12 +430,14 @@ const ICONS: Record<string, IconPath[]> = {
   CIWS: ['M6 20.5h12v2H6z', 'M8 12.5c0-3 1.6-5.2 4-5.2s4 2.2 4 5.2v8H8v-8Z', 'M10.6 7.2V1.8h.9v5.4M12.4 7.2V2.6h.9V7.2M14.2 7.2V3.4h.9v3.8'],
   MSL: ['M12 1.8c1.1 0 2 1 2 2.3V11l3 4.4h-3.4L12 22l-1.6-6.6H7L10 11V4.1c0-1.3.9-2.3 2-2.3z'],
   FIRE: ['M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z', { d: 'M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4', stroke: true }],
+  BOMB: ['M10 3v6M14 3v6M8 9h12v8a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V9z', { d: 'M12 9v8', stroke: true }],
 };
 
 const SLOT_META: { icon: string; name: string; keyHint: string }[] = [
   { icon: 'GUN', name: 'DECK GUN', keyHint: '1' },
   { icon: 'CIWS', name: 'CIWS', keyHint: '2' },
   { icon: 'MSL', name: 'VLS', keyHint: '3' },
+  { icon: 'BOMB', name: 'BOMBS', keyHint: '4' },
 ];
 
 /** One weapon slot in the dock: reload ring, active frame, ammo/heat state. */
@@ -832,9 +836,10 @@ export function Hud({
                 <WeaponSlot i={0} fill={t.weaponCds[0] ?? 1} active={t.weaponSlot === 0} size={56} onClick={() => onWeapon(0)} />
                 <WeaponSlot i={1} fill={t.weaponCds[1] ?? 1} active={t.weaponSlot === 1} heat={t.weaponSlot === 1 ? t.weaponHeat : undefined} heatOn={t.weaponOverheated} size={56} onClick={() => onWeapon(1)} />
                 <WeaponSlot i={2} fill={t.weaponCds[2] ?? 1} active={t.weaponSlot === 2} ammo={t.missiles} size={56} onClick={() => onWeapon(2)} />
+                <WeaponSlot i={3} fill={t.weaponCds[3] ?? 1} active={t.weaponSlot === 3} ammo={t.bombs} size={56} onClick={() => onWeapon(3)} />
                 <div className="mb-1.5 pl-1.5 text-left">
                   <div className="label text-[8px] txt-shadow">{t.weaponShort}</div>
-                  <div className="digits text-[9px] text-white/55 txt-shadow">CLICK / SPACE</div>
+                  <div className="digits text-[9px] text-white/55 txt-shadow">CLICK / SPACE · 1-4 / Q</div>
                 </div>
               </div>
             </div>
@@ -854,11 +859,11 @@ export function Hud({
               <div className="pointer-events-auto absolute bottom-4 right-3 flex items-end gap-3">
                 <div className="flex flex-col items-center gap-2">
                   <HoldButton code="KeyX" onKey={onKey} className="h-[52px] w-[52px] border-red-300/35 bg-red-500/12 text-[20px] active:bg-red-400/20">
-                    <SvgIcon paths={ICONS[t.weaponSlot === 2 ? 'MSL' : t.weaponSlot === 1 ? 'CIWS' : 'GUN']} size={22} className="mx-auto text-red-100/90" />
+                    <SvgIcon paths={ICONS[t.weaponSlot === 3 ? 'BOMB' : t.weaponSlot === 2 ? 'MSL' : t.weaponSlot === 1 ? 'CIWS' : 'GUN']} size={22} className="mx-auto text-red-100/90" />
                   </HoldButton>
-                  <button onClick={() => onWeapon((t.weaponSlot + 1) % 3)} className="touch-btn digits rounded-lg border border-white/20 bg-black/45 px-2 py-1 text-[9px] tracking-wider text-cyan-100">
+                  <button onClick={() => onWeapon((t.weaponSlot + 1) % 4)} className="touch-btn digits rounded-lg border border-white/20 bg-black/45 px-2 py-1 text-[9px] tracking-wider text-cyan-100">
                     {SLOT_META[t.weaponSlot].name}
-                    {t.weaponSlot === 2 ? ` ×${t.missiles}` : ''} WPN
+                    {t.weaponSlot === 2 ? ` ×${t.missiles}` : t.weaponSlot === 3 ? ` ×${t.bombs}` : ''} WPN
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">

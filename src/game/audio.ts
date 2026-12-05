@@ -1,4 +1,6 @@
 /** Procedural audio rig: no samples, everything synthesised in WebAudio. */
+import * as THREE from 'three';
+
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -238,6 +240,126 @@ export class GameAudio {
     this.burst(0.55, 520, 'lowpass', 0.32 * vol);
     this.blip(64, 0.6, 'sine', 0.24 * vol, 34);
     this.burst(0.9, 180, 'lowpass', 0.2 * vol, 0.08);
+    // Add a delayed rumble for large explosions
+    if (vol > 1.2) {
+      this.burst(1.5, 120, 'lowpass', 0.15 * vol, 0.3);
+      this.blip(40, 1.0, 'sine', 0.18 * vol, 28, 0.5);
+    }
+  }
+
+  /** Bomb release whoosh */
+  bombRelease() {
+    this.burst(0.4, 600, 'bandpass', 0.12);
+    this.blip(200, 0.3, 'sawtooth', 0.06, 800);
+    this.burst(0.8, 250, 'lowpass', 0.08, 0.15);
+  }
+
+  /** Bomb impact - heavy thud */
+  bombImpact(vol = 1) {
+    this.burst(0.8, 400, 'lowpass', 0.25 * vol);
+    this.blip(55, 0.7, 'sine', 0.2 * vol, 30);
+    this.burst(1.2, 150, 'lowpass', 0.15 * vol, 0.1);
+  }
+
+  /** Heavy cannon fire */
+  heavyCannon(vol = 1) {
+    this.burst(0.15, 1800, 'bandpass', 0.22 * vol);
+    this.blip(140, 0.1, 'square', 0.08 * vol, 60);
+    this.burst(0.3, 300, 'lowpass', 0.1 * vol, 0.05);
+  }
+
+  /** CIWS rapid fire */
+  ciwsFire(vol = 1) {
+    this.burst(0.08, 2800, 'bandpass', 0.14 * vol);
+    this.blip(220, 0.05, 'square', 0.04 * vol, 100);
+  }
+
+  /** Helicopter rotor chop */
+  heliRotor(level: number) {
+    if (!this.ctx) return;
+    const v = Math.max(0, Math.min(1, level)) * 0.35;
+    if (this.heliGain) {
+      this.heliGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.3);
+    }
+  }
+
+  /** Underwater rumble for depth charges */
+  depthCharge() {
+    this.burst(1.0, 200, 'lowpass', 0.2);
+    this.blip(45, 0.8, 'sine', 0.18, 28);
+  }
+
+  /** Dynamic combat music layer - call with intensity 0-1 */
+  private combatMusicLayers: { oscillator: OscillatorNode; gain: GainNode; freq: number }[] = [];
+  private combatMusicActive = false;
+
+  setCombatMusicIntensity(intensity: number) {
+    if (!this.ctx) return;
+    const clamped = THREE.MathUtils.clamp(intensity, 0, 1);
+    
+    if (clamped > 0.1 && !this.combatMusicActive) {
+      this.startCombatMusic();
+    } else if (clamped <= 0.1 && this.combatMusicActive) {
+      this.stopCombatMusic();
+    }
+    
+    if (this.combatMusicActive) {
+      // Adjust layer volumes based on intensity
+      this.combatMusicLayers.forEach((layer, i) => {
+        const targetVol = clamped * (0.3 + i * 0.2) * clamped;
+        layer.gain.gain.setTargetAtTime(targetVol, this.ctx!.currentTime, 0.5);
+      });
+    }
+  }
+
+  private startCombatMusic() {
+    if (!this.ctx || this.combatMusicActive) return;
+    this.combatMusicActive = true;
+    
+    // Layer 1: Low drone
+    const o1 = this.ctx.createOscillator();
+    const g1 = this.ctx.createGain();
+    o1.type = 'sawtooth';
+    o1.frequency.value = 55;
+    g1.gain.value = 0;
+    o1.connect(g1);
+    g1.connect(this.master);
+    o1.start();
+    
+    // Layer 2: Mid tension
+    const o2 = this.ctx.createOscillator();
+    const g2 = this.ctx.createGain();
+    o2.type = 'square';
+    o2.frequency.value = 110;
+    g2.gain.value = 0;
+    o2.connect(g2);
+    g2.connect(this.master);
+    o2.start();
+    
+    // Layer 3: High pulse
+    const o3 = this.ctx.createOscillator();
+    const g3 = this.ctx.createGain();
+    o3.type = 'triangle';
+    o3.frequency.value = 220;
+    g3.gain.value = 0;
+    o3.connect(g3);
+    g3.connect(this.master);
+    o3.start();
+    
+    this.combatMusicLayers = [
+      { oscillator: o1, gain: g1, freq: 55 },
+      { oscillator: o2, gain: g2, freq: 110 },
+      { oscillator: o3, gain: g3, freq: 220 },
+    ];
+  }
+
+  private stopCombatMusic() {
+    this.combatMusicLayers.forEach(layer => {
+      layer.gain.gain.exponentialRampToValueAtTime(0.0001, this.ctx!.currentTime + 2);
+      layer.oscillator.stop(this.ctx!.currentTime + 2.1);
+    });
+    this.combatMusicLayers = [];
+    this.combatMusicActive = false;
   }
 
   /** Seeker tone: lock acquired (double chirp) / lock lost (low bonk). */

@@ -6,18 +6,30 @@ const NW = 8;
 /** Objects on this layer draw in the main view but are skipped by the reflection camera. */
 export const SURFACE_LAYER = 1;
 const WIND = 2.58; // direction the swell travels (radians)
-const TIME_SCALE = 1.15; // More dynamic waves
+const TIME_SCALE = 1.2; // More dynamic waves
 
 /** Wave train: angle off the wind, wavelength (m) and relative amplitude. */
 const WAVE_DEFS = [
-  { a: 0.0, L: 280, A: 1.4 },
-  { a: 0.38, L: 188, A: 1.0 },
-  { a: -0.55, L: 128, A: 0.78 },
-  { a: 0.95, L: 84, A: 0.52 },
-  { a: -1.05, L: 56, A: 0.34 },
-  { a: 0.18, L: 36, A: 0.22 },
-  { a: -0.25, L: 24, A: 0.14 },
-  { a: 1.35, L: 16, A: 0.09 },
+  { a: 0.0, L: 320, A: 1.6 },
+  { a: 0.38, L: 210, A: 1.2 },
+  { a: -0.55, L: 140, A: 0.9 },
+  { a: 0.95, L: 92, A: 0.6 },
+  { a: -1.05, L: 62, A: 0.4 },
+  { a: 0.18, L: 40, A: 0.25 },
+  { a: -0.25, L: 28, A: 0.16 },
+  { a: 1.35, L: 18, A: 0.11 },
+];
+
+/** Storm wave definitions - larger, more chaotic waves for storm cells */
+const STORM_WAVE_DEFS = [
+  { a: 0.0, L: 400, A: 2.2 },
+  { a: 0.4, L: 260, A: 1.6 },
+  { a: -0.6, L: 170, A: 1.3 },
+  { a: 1.0, L: 110, A: 0.85 },
+  { a: -1.1, L: 75, A: 0.55 },
+  { a: 0.2, L: 48, A: 0.35 },
+  { a: -0.3, L: 32, A: 0.22 },
+  { a: 1.4, L: 22, A: 0.14 },
 ];
 
 interface Wave {
@@ -708,6 +720,35 @@ export class Ocean {
       this.waves[i].A = this.waves[i].base * this.seaAmp;
       (this.u.uWaves.value as THREE.Vector4[])[i].w = this.waves[i].A;
     }
+  }
+
+  /** Blend toward storm wave definitions when inside a storm cell */
+  setStormFactor(stormFactor: number) {
+    const s = THREE.MathUtils.clamp(stormFactor, 0, 1);
+    if (s <= 0.01) {
+      // Blend back to normal waves
+      for (let i = 0; i < this.waves.length; i++) {
+        const normalA = WAVE_DEFS[i].A * this.seaAmp;
+        this.waves[i].A = THREE.MathUtils.lerp(this.waves[i].A, normalA, 0.1);
+        this.waves[i].base = WAVE_DEFS[i].A;
+        (this.u.uWaves.value as THREE.Vector4[])[i].w = this.waves[i].A;
+      }
+      return;
+    }
+    // Blend toward storm waves
+    for (let i = 0; i < this.waves.length; i++) {
+      const stormA = STORM_WAVE_DEFS[i].A * this.seaAmp * (1 + s * 0.5);
+      const normalA = WAVE_DEFS[i].A * this.seaAmp;
+      this.waves[i].A = THREE.MathUtils.lerp(normalA, stormA, s);
+      this.waves[i].base = THREE.MathUtils.lerp(WAVE_DEFS[i].A, STORM_WAVE_DEFS[i].A, s);
+      (this.u.uWaves.value as THREE.Vector4[])[i].w = this.waves[i].A;
+    }
+    // Increase foam and detail for storm
+    const lo = 0.08 + s * 0.12;
+    this.u.uFoamLo.value = lo;
+    this.u.uFoamHi.value = lo + 0.15;
+    this.u.uDetail.value = 0.26 + this.env * 0.42 + s * 0.5;
+    this.u.uDistort.value = 0.55 + this.env * 0.6 + s * 0.8;
   }
 
   /** Re-render the sky into the cube map used for reflections and ambient light. */
