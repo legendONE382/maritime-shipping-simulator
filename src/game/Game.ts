@@ -9,13 +9,15 @@ import { buildBuoy, buildDriftDebris, buildFort, buildIceSkirt, buildIsland, bui
 import { PirateSystem, type NavyState, type WorldMarker } from './pirates';
 import { TrafficSystem } from './traffic';
 import { WildlifeSystem } from './wildlife';
-import { CombatSystem, WEAPONS, type CombatStats, type Target, type TargetKind } from './combat';
+import { EnemyAircraftSystem } from './enemyAircraft';
+import { CombatSystem, WEAPONS, type CombatStats, type Target, type TargetKind, type Shell } from './combat';
 import { DEFAULT_UPGRADES, EVENT_META, rateMission, starsFor, type ChoiceOption, type EndStats, type MissionChoice, type MissionDef, type MissionEvent, type Upgrades } from './missions';
 import { GENERIC_RADIO, RADIO, type Flags, type RadioCue } from './story';
 import { makePuffTexture, makeRainTexture } from './textures';
 
 export type { CombatStats } from './combat';
 export type { NavyState } from './pirates';
+export type { Shell } from './combat';
 
 /* ------------------------------------------------------------------ types */
 
@@ -35,14 +37,15 @@ export type ContactType =
   | 'storm'
   | 'wp'
   | 'port'
-  | 'raft';
+  | 'raft'
+  | 'aircraft';
 export interface Contact {
   x: number;
   y: number;
   type: ContactType;
 }
 
-export type MarkerType = 'wp' | 'port' | 'pirate' | 'mothership' | 'navy' | 'fort' | 'whale' | 'raft' | 'storm';
+export type MarkerType = 'wp' | 'port' | 'pirate' | 'mothership' | 'navy' | 'fort' | 'whale' | 'raft' | 'storm' | 'aircraft';
 export interface Marker {
   id: string;
   type: MarkerType;
@@ -131,6 +134,9 @@ export interface Telemetry {
   /** VLS missile status */
   missiles: number;
   maxMissiles: number;
+  /** Bomb ordnance status */
+  bombs: number;
+  maxBombs: number;
   /** seeker lock 0..1 (1 = locked) */
   lock: number;
   locked: boolean;
@@ -241,11 +247,12 @@ interface LiveChoice extends MissionChoice {
 /* --------------------------------------------------------------- helpers */
 
 const CAMERA_MODES = ['CHASE', 'BRIDGE', 'CINEMATIC', 'OVERHEAD', 'FREE'];
-const BASE_MAX_SPEED = 26;
+const BASE_MAX_SPEED = 38;
+const BOOST_MAX_SPEED = 52;
 const KN = 1.94384 * 0.52;
 const DOCK_SPEED = 8.5;
 const RESCUE_SPEED = 10;
-const INTRO_LEN = 4.2;
+const INTRO_LEN = 3.5;
 const CHOICE_TIME = 15;
 const HULL_PTS: [number, number][] = [
   [74, 7],
@@ -255,6 +262,13 @@ const HULL_PTS: [number, number][] = [
   [-58, 11],
   [-76, 8],
 ];
+
+const TURN_RATE_BASE = 0.32;
+const ACCEL_FORWARD = 0.085;
+const ACCEL_REVERSE = 0.14;
+const BOOST_ACCEL_MULT = 1.6;
+const DRIFT_FACTOR = 28;
+const WAVE_DRIFT_FACTOR = 2.0;
 
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -329,11 +343,16 @@ export class Game {
   private pirates: PirateSystem;
   private traffic: TrafficSystem;
   private wildlife: WildlifeSystem;
-  private combat: CombatSystem;
+  private enemyAircraft: EnemyAircraftSystem;
+  public combat: CombatSystem;
   private combatTargets = new Map<string, Target>();
   private gunMounts: THREE.Object3D[] = [];
   private ciws: THREE.Object3D | null = null;
   private muzzleTimer = 0;
+
+  public shake = 0;
+  public flash = 0;
+  public damageFlash = 0;
 
   private cbs: GameCallbacks;
   private mission: MissionDef | null = null;
@@ -371,13 +390,18 @@ export class Game {
   private elapsed = 0;
   private fouledT = 0;
 
+  // damage visuals
+  private damageSmoke: ParticleField;
+  private damageFire: ParticleField;
+  private damageSources: { x: number; y: number; z: number; intensity: number; type: 'smoke' | 'fire' }[] = [];
+  private lastHull = 100;
+  private listAngle = 0;
+
   // environment
   private weatherBase = 0;
   private stormFactor = 0;
   private fogExtra = 0;
   private fogTarget = 0;
-  private shake = 0;
-  private flash = 0;
   private lightningTimer = 4;
   private wavePhase = 0;
 
@@ -396,7 +420,6 @@ export class Game {
   private rescuedCount = 0;
   private groundings = 0;
   private fouledDuring = false;
-  private damageFlash = 0;
   private introTimer = 0;
   private lowHullSaid = false;
   private dockSaid = false;
@@ -485,7 +508,9 @@ export class Game {
     this.spray = new ParticleField(this.lowSpec ? 450 : 800, this.puffTex, 0xdff0ff, false);
     this.debris = new ParticleField(400, this.puffTex, 0xffb26b, true);
     this.smoke = new ParticleField(this.lowSpec ? 60 : 120, this.puffTex, 0xdddddd, false);
-    this.scene.add(this.wake.points, this.spray.points, this.debris.points, this.smoke.points);
+    this.damageSmoke = new ParticleField(this.lowSpec ? 80 : 160, this.puffTex, 0x555555, false);
+    this.damageFire = new ParticleField(this.lowSpec ? 60 : 120, this.puffTex, 0xff6600, true);
+    this.scene.add(this.wake.points, this.spray.points, this.debris.points, this.smoke.points, this.damageSmoke.points, this.damageFire.points);
 
     this.rain = this.buildRain(this.lowSpec ? 1100 : 2200);
     this.scene.add(this.rain);
@@ -497,6 +522,7 @@ export class Game {
     this.pirates = new PirateSystem(this);
     this.traffic = new TrafficSystem(this);
     this.wildlife = new WildlifeSystem(this);
+    this.enemyAircraft = new EnemyAircraftSystem(this);
     this.combat = new CombatSystem(this);
 
     window.addEventListener('resize', this.handleResize);
@@ -636,7 +662,7 @@ export class Game {
     this.flags = { ...(flags ?? {}) };
     this.choiceFlags = {};
     this.up = { ...(upgrades ?? this.up) };
-    this.maxSpeed = BASE_MAX_SPEED * (1 + 0.06 * this.up.engine);
+    this.maxSpeed = BASE_MAX_SPEED * (1 + 0.08 * this.up.engine);
     this.dmgMul = 1 - 0.14 * this.up.hull;
     this.stormMul = 1 - 0.22 * this.up.stab;
     this.flareMax = 16 - 3 * this.up.lrad;
@@ -691,9 +717,12 @@ export class Game {
     this.env = this.weatherBase;
 
     this.clearWorld();
-    this.pirates.reset(mission.events.some((e) => e.kind === 'pirates' || e.kind === 'hunt'));
+    const hasCombatEvents = mission.events.some((e) => e.kind === 'pirates' || e.kind === 'hunt');
+    this.pirates.reset(hasCombatEvents);
+    this.enemyAircraft.reset(hasCombatEvents);
     this.combat.reset();
     this.combat.setAmmo(6 + this.up.vls * 4);
+    this.combat.setBombAmmo(12 + this.up.vls * 4);
     this.combatTargets.clear();
     this.aimAge = 99;
     const R = rng(mission.id * 7919 + 17);
@@ -980,7 +1009,7 @@ export class Game {
     if (this.activeChoice && (e.code === 'Digit1' || e.code === 'Digit2')) {
       const opt = this.activeChoice.options[e.code === 'Digit1' ? 0 : 1];
       if (opt) this.choose(this.activeChoice.id, opt.id);
-    } else if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+    } else if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') {
       this.selectWeapon(Number(e.code.slice(-1)) - 1);
     }
   };
@@ -1288,11 +1317,21 @@ export class Game {
   get combatTallies(): CombatStats {
     return this.combat.stats;
   }
+  
+  /** Expose combat shells for AI evasion detection */
+  get combatShells(): Shell[] {
+    return (this.combat as any).shells;
+  }
 
   /** Hostile just destroyed by the deck guns — stop its AI and log the kill. */
   killTarget(key: string, kind: TargetKind) {
     if (kind === 'skiff') this.pirates.sinkSkiff(key);
     else this.pirates.sinkDhow(key);
+  }
+
+  /** Blast effect for enemy aircraft destruction */
+  blast(x: number, z: number, radius: number, intensity: number = 1.0) {
+    this.combat['blast'](x, z, radius, intensity);
   }
 
   choose(id: string, option: string) {
@@ -1512,6 +1551,85 @@ export class Game {
     }
   }
 
+  private updateDamageVisuals(dt: number) {
+    const fx = Math.cos(this.heading);
+    const fy = Math.sin(this.heading);
+    const rx = -fy;
+    const rz = fx;
+    
+    /* Update list angle based on hull damage */
+    const targetList = (100 - this.hull) * 0.0008;
+    this.listAngle += (targetList - this.listAngle) * Math.min(1, dt * 0.5);
+    this.shipTilt.rotation.x = -this.listAngle;
+    
+    /* Check for hull damage changes and spawn damage effects */
+    if (this.lastHull > this.hull) {
+      const damageTaken = this.lastHull - this.hull;
+      const numSources = Math.min(3, Math.max(1, Math.floor(damageTaken / 15)));
+      
+      for (let i = 0; i < numSources; i++) {
+        const side = Math.random() < 0.5 ? 1 : -1;
+        const along = (Math.random() - 0.5) * 120;
+        const sx = this.pos.x + fx * along + rx * side * (14 + Math.random() * 8);
+        const sz = this.pos.y + fy * along + rz * side * (14 + Math.random() * 8);
+        const sy = this.shipTilt.position.y + 8 + Math.random() * 12;
+        
+        this.damageSources.push({ x: sx, y: sy, z: sz, intensity: 0.5 + Math.random() * 0.5, type: this.hull < 50 ? 'fire' : 'smoke' });
+      }
+    }
+    this.lastHull = this.hull;
+    
+    /* Update and spawn damage particles */
+    for (const source of this.damageSources) {
+      if (source.type === 'smoke') {
+        this.damageSmoke.spawn(
+          source.x + (Math.random() - 0.5) * 3,
+          source.y + Math.random() * 2,
+          source.z + (Math.random() - 0.5) * 3,
+          -fx * this.speed * 0.1 + (Math.random() - 0.5) * 2,
+          2 + Math.random() * 4 * source.intensity,
+          -fy * this.speed * 0.1 + (Math.random() - 0.5) * 2,
+          3 * source.intensity,
+          4 + source.intensity * 4,
+          0.4 * source.intensity
+        );
+      } else {
+        this.damageFire.spawn(
+          source.x + (Math.random() - 0.5) * 2,
+          source.y + Math.random() * 1.5,
+          source.z + (Math.random() - 0.5) * 2,
+          -fx * this.speed * 0.05 + (Math.random() - 0.5) * 1,
+          4 + Math.random() * 6 * source.intensity,
+          -fy * this.speed * 0.05 + (Math.random() - 0.5) * 1,
+          1.5 * source.intensity,
+          3 + source.intensity * 3,
+          0.8 * source.intensity
+        );
+      }
+      source.intensity *= Math.pow(0.995, dt * 60);
+    }
+    
+    /* Remove faded sources */
+    this.damageSources = this.damageSources.filter(s => s.intensity > 0.05);
+    
+    /* Update particle fields */
+    this.damageSmoke.update(dt, 0.5, 1.5);
+    this.damageFire.update(dt, 0.3, 2.0);
+    
+    /* Critical damage warning */
+    if (this.hull < 25 && Math.random() < dt * 0.5) {
+      this.damageSmoke.spawn(
+        this.pos.x + fx * 20 + (Math.random() - 0.5) * 20,
+        this.shipTilt.position.y + 15 + Math.random() * 10,
+        this.pos.y + fy * 20 + (Math.random() - 0.5) * 20,
+        -fx * 2 + (Math.random() - 0.5) * 3,
+        5 + Math.random() * 8,
+        -fy * 2 + (Math.random() - 0.5) * 3,
+        2, 6, 0.5
+      );
+    }
+  }
+
   private idleUpdate(dt: number) {
     this.animateWaterSurface(dt);
     if (this.radarBar) this.radarBar.rotation.y += dt * 1.2;
@@ -1520,10 +1638,13 @@ export class Game {
     this.updateCamera(dt, true);
     this.updateSmoke(dt);
     this.updateBobbers();
+    this.updateDamageVisuals(dt);
     this.ocean.wake.update(dt, this.pos.x + SHIP_L * 0.47, this.pos.y, 0, SHIP_L, 24);
     this.wake.update(dt, 1.2, 2.2);
     this.spray.update(dt, 1.2, 2.2, 6);
     this.debris.update(dt, 1.6, 1.2);
+    this.damageSmoke.update(dt, 0.5, 1.5);
+    this.damageFire.update(dt, 0.3, 2.0);
   }
 
   private update(rawDt: number) {
@@ -1564,11 +1685,13 @@ export class Game {
     const stern = new THREE.Vector2(this.pos.x - fx * 80, this.pos.y - fy * 80);
     this.pirates.update(dt);
     this.traffic.update(dt, hull, bow, stern);
+    this.enemyAircraft.update(dt);
     this.updateCollisionWarning(dt);
     this.wildlife.update(dt, hull);
     this.syncCombatTargets();
     this.updateAim(rawDt);
     this.combat.update(dt);
+    this.updateDamageVisuals(dt);
     this.updateSiteVisuals(dt);
     this.animateWeaponMounts(dt);
 
@@ -1634,37 +1757,47 @@ export class Game {
     if (this.keys['Space'] || this.keys['KeyG'] || this.keys['KeyX']) this.combat.setHeld(true);
     if (this.camDragging && !this.mouseDragged && this.camTouchCount === 1 && performance.now() - this.mouseDownAt > 340) this.combat.setHeld(true);
 
-    if (up) this.throttleTarget = Math.min(1, this.throttleTarget + dt * 0.85);
-    else if (down) this.throttleTarget = Math.max(-0.28, this.throttleTarget - dt * 0.95);
-    this.throttle += (this.throttleTarget - this.throttle) * Math.min(1, dt * 2.5);
+    const throttleRate = this.boosting ? 1.4 : 1.0;
+    if (up) this.throttleTarget = Math.min(1, this.throttleTarget + dt * 1.2 * throttleRate);
+    else if (down) this.throttleTarget = Math.max(-0.35, this.throttleTarget - dt * 1.4 * throttleRate);
+    else this.throttleTarget *= Math.pow(0.98, dt * 60);
+    this.throttle += (this.throttleTarget - this.throttle) * Math.min(1, dt * 3.5);
 
     const rTarget = (left ? -1 : 0) + (right ? 1 : 0);
-    this.rudderTarget += (rTarget - this.rudderTarget) * Math.min(1, dt * 3.2);
+    this.rudderTarget += (rTarget - this.rudderTarget) * Math.min(1, dt * 4.5);
     if (this.flareCd > 0) this.flareCd = Math.max(0, this.flareCd - dt);
     if (this.collideCd > 0) this.collideCd -= dt;
   }
 
   private updatePhysics(dt: number) {
     const stormDrag = this.stormFactor * 0.12;
-    const boost = this.boosting ? 1.28 : 1;
-    let target = Math.max(-7, this.maxSpeed * boost * this.throttleTarget - stormDrag * this.maxSpeed);
+    const isBoosting = this.boosting && this.fuel > 0 && this.fouledT <= 0;
+    const boostMult = isBoosting ? BOOST_MAX_SPEED / BASE_MAX_SPEED : 1;
+    const effectiveMaxSpeed = this.maxSpeed * boostMult;
+    
+    let target = Math.max(-8, effectiveMaxSpeed * this.throttleTarget - stormDrag * effectiveMaxSpeed);
     if (this.fouledT > 0) target = Math.min(target, this.maxSpeed * 0.35);
-    const accel = (this.throttleTarget > 0 ? 0.055 : 0.09) * (1 + 0.12 * this.up.engine);
-    this.speed += (target - this.speed) * Math.min(1, dt * accel * 6);
+    
+    const engineUpgrade = 1 + 0.15 * this.up.engine;
+    const forwardAccel = ACCEL_FORWARD * engineUpgrade;
+    const reverseAccel = ACCEL_REVERSE * engineUpgrade;
+    const boostAccelMult = isBoosting ? BOOST_ACCEL_MULT : 1;
+    const accel = (this.throttleTarget > 0 ? forwardAccel : reverseAccel) * boostAccelMult;
+    this.speed += (target - this.speed) * Math.min(1, dt * accel * 8);
 
-    const speedRatio = Math.abs(this.speed) / this.maxSpeed;
-    const turnRate = this.rudderTarget * 0.24 * (0.28 + 0.72 * speedRatio) * (this.throttleTarget < 0 ? -1 : 1);
+    const speedRatio = Math.abs(this.speed) / effectiveMaxSpeed;
+    const turnRate = this.rudderTarget * TURN_RATE_BASE * (0.2 + 0.8 * speedRatio) * (this.throttleTarget < 0 ? -1 : 1);
     this.heading += turnRate * dt;
-    this.rudder += (this.rudderTarget - this.rudder) * Math.min(1, dt * 4);
+    this.rudder += (this.rudderTarget - this.rudder) * Math.min(1, dt * 5);
 
     const fx = Math.cos(this.heading);
     const fy = Math.sin(this.heading);
-    const drift = turnRate * 22 + Math.sin(this.elapsed * 0.3) * this.stormFactor * 1.6;
+    const drift = turnRate * DRIFT_FACTOR + Math.sin(this.elapsed * 0.3) * this.stormFactor * WAVE_DRIFT_FACTOR;
     this.pos.x += (fx * this.speed - fy * drift) * dt;
     this.pos.y += (fy * this.speed + fx * drift) * dt;
     this.shipYaw.position.set(this.pos.x, 0, this.pos.y);
     this.shipYaw.rotation.y = -this.heading;
-    this.settleShip(0.12, speedRatio, this.rudder);
+    this.settleShip(0.15, speedRatio, this.rudder);
 
     const spd = Math.abs(this.speed);
     const bowX = this.pos.x + fx * 74;
@@ -1674,30 +1807,48 @@ export class Game {
     const bowH = this.ocean.height(bowX, bowY, 40);
     const sternH = this.ocean.height(sternX, sternY, 40);
     this.ocean.wake.update(dt, bowX, bowY, spd, SHIP_L, 24);
+    
     if (spd > 3) {
-      const n = spd > 18 ? 3 : 2;
+      const n = spd > 25 ? 4 : spd > 15 ? 3 : 2;
       for (let i = 0; i < n; i++) {
-        const a = (Math.random() - 0.5) * 1.6;
+        const a = (Math.random() - 0.5) * 1.8;
+        const spraySpeed = spd * 0.35;
         this.spray.spawn(
-          bowX + (Math.random() - 0.5) * 14, bowH + 1 + Math.random() * 2, bowY + (Math.random() - 0.5) * 14,
-          -fx * spd * 0.28 + Math.cos(a) * 6, 3 + Math.random() * 6 * (spd / this.maxSpeed), -fy * spd * 0.28 + Math.sin(a) * 6,
-          1.1 + Math.random() * 0.8, 5 + spd * 0.22, 0.7
+          bowX + (Math.random() - 0.5) * 16, bowH + 1.5 + Math.random() * 3, bowY + (Math.random() - 0.5) * 16,
+          -fx * spraySpeed + Math.cos(a) * 8, 4 + Math.random() * 8 * (spd / effectiveMaxSpeed), -fy * spraySpeed + Math.sin(a) * 8,
+          1.2 + Math.random() * 0.8, 6 + spd * 0.25, 0.8
         );
       }
       const side = Math.random() < 0.5 ? 1 : -1;
       this.wake.spawn(
-        sternX - fx * Math.random() * 30 - fy * side * 6 * Math.random(), sternH + 0.9, sternY - fy * Math.random() * 30 + fx * side * 6 * Math.random(),
-        -fx * spd * 0.15 + (Math.random() - 0.5) * 3, 0.2, -fy * spd * 0.15 + (Math.random() - 0.5) * 3,
-        3.6 + Math.random() * 2.4, 8 + Math.random() * 6, 0.26
+        sternX - fx * Math.random() * 35 - fy * side * 8 * Math.random(), sternH + 1.2, sternY - fy * Math.random() * 35 + fx * side * 8 * Math.random(),
+        -fx * spd * 0.2 + (Math.random() - 0.5) * 4, 0.3, -fy * spd * 0.2 + (Math.random() - 0.5) * 4,
+        4 + Math.random() * 3, 10 + Math.random() * 8, 0.3
       );
     }
-    if (this.radarBar) this.radarBar.rotation.y += dt * 1.4;
-    if (this.stormFactor > 0.3 && Math.random() < this.stormFactor * dt * 6) {
-      for (let i = 0; i < 14; i++)
-        this.spray.spawn(
-          this.pos.x + fx * (20 + Math.random() * 60), 14 + Math.random() * 8, this.pos.y + (Math.random() - 0.5) * 24,
-          (Math.random() - 0.5) * 14, 4 + Math.random() * 8, (Math.random() - 0.5) * 14, 1.4, 5, 0.8
+    
+    if (isBoosting && spd > 20) {
+      for (let i = 0; i < 2; i++) {
+        const a = (Math.random() - 0.5) * 0.8;
+        this.debris.spawn(
+          sternX + (Math.random() - 0.5) * 8, sternH + 0.5, sternY + (Math.random() - 0.5) * 8,
+          -fx * 2 + Math.cos(a) * 3, 1 + Math.random() * 2, -fy * 2 + Math.sin(a) * 3,
+          0.6, 3, 0.9
         );
+      }
+    }
+
+    if (this.radarBar) this.radarBar.rotation.y += dt * 1.6;
+    if (this.stormFactor > 0.3 && Math.random() < this.stormFactor * dt * 8) {
+      for (let i = 0; i < 18; i++)
+        this.spray.spawn(
+          this.pos.x + fx * (20 + Math.random() * 80), 16 + Math.random() * 10, this.pos.y + (Math.random() - 0.5) * 30,
+          (Math.random() - 0.5) * 18, 6 + Math.random() * 10, (Math.random() - 0.5) * 18, 1.6, 6, 0.9
+        );
+    }
+    
+    if (isBoosting) {
+      this.fuel = Math.max(0, this.fuel - dt * 0.35);
     }
   }
 
@@ -1732,6 +1883,7 @@ export class Game {
       .lerp(new THREE.Color(0x2b323b), Math.min(1, e * 1.15))
       .lerp(new THREE.Color(0xb9c3c9), this.fogExtra * 0.7);
     this.ocean.setWeather(e, this.stormFactor, this.fogExtra, this.flash);
+    this.ocean.setStormFactor(this.stormFactor);
     const lightFactor = (1 - e * 0.85) * (1 - this.fogExtra * 0.45);
     this.dirLight.intensity = 3.4 * this.ocean.sunIntensity * lightFactor + this.flash * 6;
     this.hemi.intensity = 0.18 + e * 0.12 + this.fogExtra * 0.2 + this.flash * 3;
@@ -2514,6 +2666,9 @@ export class Game {
     const fy = Math.sin(this.heading);
     const mode = CAMERA_MODES[this.camMode];
     const bob = Math.sin(this.wavePhase * 1.1) * (1 + this.env * 3);
+    const speedRatio = Math.abs(this.speed) / this.maxSpeed;
+    const isBoosting = this.boosting && this.fuel > 0 && this.fouledT <= 0;
+    
     if (!idle && this.introTimer > 0) {
       const k = 1 - this.introTimer / INTRO_LEN;
       const e = k * k * (3 - 2 * k);
@@ -2527,24 +2682,32 @@ export class Game {
       let want: THREE.Vector3;
       let look: THREE.Vector3;
       const heave = this.shipTilt.position.y;
+      const chaseDist = 220 + speedRatio * 60 + (isBoosting ? 40 : 0);
+      const chaseHeight = 70 + speedRatio * 20 + (isBoosting ? 15 : 0);
+      const lookAhead = 100 + speedRatio * 80;
+      
       if (mode === 'CHASE') {
-        want = new THREE.Vector3(this.pos.x - fx * 235 - fy * 30, 78 + bob + heave * 0.5, this.pos.y - fy * 235 + fx * 30);
-        look = new THREE.Vector3(this.pos.x + fx * 120, 20, this.pos.y + fy * 120);
+        want = new THREE.Vector3(
+          this.pos.x - fx * chaseDist - fy * 25, 
+          chaseHeight + bob + heave * 0.4, 
+          this.pos.y - fy * chaseDist + fx * 25
+        );
+        look = new THREE.Vector3(this.pos.x + fx * lookAhead, 18 + bob * 0.5, this.pos.y + fy * lookAhead);
       } else if (mode === 'BRIDGE') {
-        want = new THREE.Vector3(this.pos.x - fx * 38, 34.6 + heave + bob * 0.4, this.pos.y - fy * 38);
-        look = new THREE.Vector3(this.pos.x + fx * 400, 12 + bob, this.pos.y + fy * 400);
+        want = new THREE.Vector3(this.pos.x - fx * 35, 34.6 + heave + bob * 0.3, this.pos.y - fy * 35);
+        look = new THREE.Vector3(this.pos.x + fx * 450, 10 + bob, this.pos.y + fy * 450);
       } else if (mode === 'CINEMATIC') {
-        const a = (idle ? performance.now() / 1000 : this.elapsed) * 0.11;
-        want = new THREE.Vector3(this.pos.x + Math.cos(a) * 240, 40 + Math.sin(a * 0.7) * 16 + bob, this.pos.y + Math.sin(a) * 240);
-        look = new THREE.Vector3(this.pos.x + fx * 30, 18, this.pos.y + fy * 30);
+        const a = (idle ? performance.now() / 1000 : this.elapsed) * 0.09;
+        want = new THREE.Vector3(this.pos.x + Math.cos(a) * 280, 45 + Math.sin(a * 0.6) * 20 + bob, this.pos.y + Math.sin(a) * 280);
+        look = new THREE.Vector3(this.pos.x + fx * 40, 18, this.pos.y + fy * 40);
       } else if (mode === 'OVERHEAD') {
-        want = new THREE.Vector3(this.pos.x - fx * 40, 520, this.pos.y - fy * 40);
-        look = new THREE.Vector3(this.pos.x + fx * 120, 0, this.pos.y + fy * 120);
+        want = new THREE.Vector3(this.pos.x - fx * 50, 550, this.pos.y - fy * 50);
+        look = new THREE.Vector3(this.pos.x + fx * 150, 0, this.pos.y + fy * 150);
       } else {
         // FREE camera - orbit around ship
-        this.camYaw += (this.camTargetYaw - this.camYaw) * Math.min(1, dt * 5);
-        this.camPitch += (this.camTargetPitch - this.camPitch) * Math.min(1, dt * 5);
-        this.camDist += (this.camTargetDist - this.camDist) * Math.min(1, dt * 6);
+        this.camYaw += (this.camTargetYaw - this.camYaw) * Math.min(1, dt * 6);
+        this.camPitch += (this.camTargetPitch - this.camPitch) * Math.min(1, dt * 6);
+        this.camDist += (this.camTargetDist - this.camDist) * Math.min(1, dt * 7);
         this.camYaw = this.camYaw % (Math.PI * 2);
         const cy = Math.cos(this.camYaw);
         const sy = Math.sin(this.camYaw);
@@ -2556,22 +2719,23 @@ export class Game {
         want = new THREE.Vector3(this.pos.x + dx, dy + heave * 0.2, this.pos.y + dz);
         look = new THREE.Vector3(this.pos.x + fx * 60, this.shipTilt.position.y + 15, this.pos.y + fy * 60);
       }
-      const k = idle ? Math.min(1, dt * 2) : Math.min(1, dt * (mode === 'BRIDGE' ? 6 : (mode === 'FREE' ? 4 : 2.8)));
+      const chaseLerp = mode === 'CHASE' ? (isBoosting ? 4.5 : 3.5) : (mode === 'BRIDGE' ? 7 : (mode === 'FREE' ? 5 : 3.2));
+      const k = idle ? Math.min(1, dt * 2.5) : Math.min(1, dt * chaseLerp);
       this.camPos.lerp(want, k);
-      this.camLook.lerp(look, Math.min(1, dt * 3.2));
+      this.camLook.lerp(look, Math.min(1, dt * 4));
     }
-    const sh = this.shake * 1.6 + this.stormFactor * 0.5;
+    const combatShake = this.shake * 2.0 + this.stormFactor * 0.6;
     const minY = this.ocean.height(this.camPos.x, this.camPos.z) + 7;
     this.camera.position.set(
-      this.camPos.x + (Math.random() - 0.5) * sh,
-      Math.max(minY, this.camPos.y + (Math.random() - 0.5) * sh),
-      this.camPos.z + (Math.random() - 0.5) * sh
+      this.camPos.x + (Math.random() - 0.5) * combatShake,
+      Math.max(minY, this.camPos.y + (Math.random() - 0.5) * combatShake * 0.7),
+      this.camPos.z + (Math.random() - 0.5) * combatShake
     );
     this.camera.lookAt(this.camLook);
-    if (sh > 0.05) this.camera.rotateZ((Math.random() - 0.5) * sh * 0.02);
-    const wantFov = this.baseFov + (this.boosting && !idle ? 7 : 0) + this.stormFactor * 2 - (this.activeChoice ? 6 : 0);
+    if (combatShake > 0.08) this.camera.rotateZ((Math.random() - 0.5) * combatShake * 0.03);
+    const wantFov = this.baseFov + (isBoosting && !idle ? 12 : 0) + this.stormFactor * 3 + speedRatio * 4 - (this.activeChoice ? 6 : 0);
     if (Math.abs(this.camera.fov - wantFov) > 0.05) {
-      this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 3);
+      this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 4);
       this.camera.updateProjectionMatrix();
     }
   }
@@ -2703,6 +2867,7 @@ export class Game {
     for (const c of this.wildlife.contacts()) pushC(c.x, c.z, c.type);
     for (const s of this.storms) pushC(s.pos.x, s.pos.y, 'storm');
     for (const s of this.combat.shore) if (s.alive) pushC(s.x, s.z, 'fort');
+    for (const c of this.enemyAircraft.contacts()) pushC(c.x, c.z, c.type);
     if (this.raft && !this.raft.rescued) pushC(this.raft.pos.x, this.raft.pos.y, 'raft');
     const wp = this.waypoints[Math.min(this.wpIndex, n - 1)];
     const isFinal = this.wpIndex >= n - 1;
@@ -2717,7 +2882,7 @@ export class Game {
       markers.push({ id, type, nx: p.nx, ny: p.ny, onScreen: p.onScreen, dist: Math.hypot(dx, dy), bearing: normDeg(((Math.atan2(dy, dx) - this.heading) * 180) / Math.PI), label });
     };
     addM('wp', isFinal ? 'port' : 'wp', wp.x, wp.y, isFinal ? 40 : 30, isFinal ? `BERTH · ${m.to.toUpperCase()}` : `WP ${this.wpIndex}/${n - 2}`);
-    const world: WorldMarker[] = [...this.pirates.markers(), ...this.wildlife.markers()];
+    const world: WorldMarker[] = [...this.pirates.markers(), ...this.wildlife.markers(), ...this.enemyAircraft.markers()];
     for (const wm of world) addM(wm.id, wm.type, wm.x, wm.z, wm.y, wm.label);
     if (this.raft && !this.raft.rescued) addM('raft', 'raft', this.raft.pos.x, this.raft.pos.y, 6, 'MAYDAY');
     for (const s of this.combat.shore) if (s.alive) addM(`fort${s.id}`, 'fort', s.x, s.z, 14, `BATTERY ${Math.round(s.structural * 100)}%`);
@@ -2728,9 +2893,10 @@ export class Game {
 
     const threat = this.pirates.threat();
     const aim = this.combat.aimTarget();
+    const effectiveMaxSpeed = this.maxSpeed * (this.boosting && this.fuel > 0 && this.fouledT <= 0 ? BOOST_MAX_SPEED / BASE_MAX_SPEED : 1);
     this.cbs.onTelemetry({
       speed: Math.abs(this.speed) * KN,
-      maxSpeed: this.maxSpeed * 1.28 * KN,
+      maxSpeed: effectiveMaxSpeed * KN,
       throttle: this.throttle,
       rudder: this.rudder,
       heading: ((Math.atan2(fx, -fy) * 180) / Math.PI + 360) % 360,
@@ -2792,6 +2958,8 @@ export class Game {
       aimDist: aim?.dist ?? 0,
       shellsInFlight: this.combat.shellsInFlight,
       combat: this.combat.stats,
+      bombs: this.combat.bombAmmo,
+      maxBombs: this.combat.maxBombAmmo,
     });
   }
 

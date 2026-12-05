@@ -6,6 +6,8 @@ import { buildDhow, buildHelicopter, buildSkiff, type HeliModel } from './craft'
 
 type Kind = 'info' | 'warn' | 'danger' | 'good';
 
+import type { Shell } from './combat';
+
 export interface PirateHost {
   ocean: Ocean;
   world: THREE.Group;
@@ -25,13 +27,14 @@ export interface PirateHost {
   say(trigger: string): void;
   addBonus(amount: number, label: string): void;
   reward(): number;
+  combatShells: Shell[];
 }
 
 export type NavyState = 'unavailable' | 'ready' | 'inbound' | 'onscene' | 'used';
 
 export interface WorldMarker {
   id: string;
-  type: 'pirate' | 'mothership' | 'navy' | 'whale';
+  type: 'pirate' | 'mothership' | 'navy' | 'whale' | 'aircraft';
   x: number;
   y: number;
   z: number;
@@ -40,7 +43,7 @@ export interface WorldMarker {
 export interface WorldContact {
   x: number;
   z: number;
-  type: 'pirate' | 'mothership' | 'navy' | 'traffic' | 'fishing' | 'whale';
+  type: 'pirate' | 'mothership' | 'navy' | 'traffic' | 'fishing' | 'whale' | 'aircraft';
 }
 
 const HALF_BEAM = 12.5;
@@ -78,6 +81,11 @@ interface Skiff {
   dhow: Dhow | null;
   offset: THREE.Vector2;
   hunter: boolean;
+  /** Enhanced AI state */
+  evadeTimer: number;
+  evadeDir: number;
+  lastShotAt: number;
+  aggression: number;
 }
 interface Heli {
   model: HeliModel;
@@ -184,6 +192,10 @@ export class PirateSystem {
         dhow,
         offset,
         hunter,
+        evadeTimer: 0,
+        evadeDir: 0,
+        lastShotAt: 0,
+        aggression: 0.5 + Math.random() * 0.5,
       });
     }
     this.spawned.add(eventId);
@@ -228,6 +240,8 @@ export class PirateSystem {
     s.fleeT = t;
     s.board = 0;
     s.drench = 0;
+    s.evadeTimer = 0;
+    s.evadeDir = 0;
   }
 
   lrad(range: number): number {
@@ -316,10 +330,21 @@ export class PirateSystem {
       } else if (s.state === 'approach') {
         const ax = tx + svx * 1.1;
         const az = tz + svz * 1.1;
-        const dx = ax - s.pos.x;
-        const dz = az - s.pos.y;
+        let dx = ax - s.pos.x;
+        let dz = az - s.pos.y;
         const d = Math.hypot(dx, dz) || 1;
         const want = Math.min(maxV, spd + d * 0.5);
+        
+        /* Evasion behavior: if recently shot at, zigzag */
+        if (s.evadeTimer > 0) {
+          s.evadeTimer -= dt;
+          const evadeStrength = 0.7 * s.aggression;
+          const perpX = -dz / d;
+          const perpZ = dx / d;
+          dx += perpX * s.evadeDir * want * evadeStrength;
+          dz += perpZ * s.evadeDir * want * evadeStrength;
+        }
+        
         this.tmp.set((dx / d) * want, (dz / d) * want);
         s.vel.lerp(this.tmp, Math.min(1, dt * 1.4));
         s.chase += dt;
@@ -389,6 +414,21 @@ export class PirateSystem {
         }
       }
 
+      /* Detect incoming player fire and trigger evasion */
+      if (s.state === 'approach') {
+        for (const shell of h.combatShells || []) {
+          if (!shell.enemy && shell.kind !== 'bomb') {
+            const shellDist = Math.hypot(shell.x - s.pos.x, shell.z - s.pos.y);
+            if (shellDist < 60 && shell.life > 0) {
+              s.evadeTimer = 2.5 + Math.random() * 2;
+              s.evadeDir = Math.random() < 0.5 ? 1 : -1;
+              s.lastShotAt = this.clock;
+              break;
+            }
+          }
+        }
+      }
+      
       /* small-arms fire: muzzle flash at the skiff, sparks along our hull */
       if ((s.state === 'approach' && dist < 280) || s.state === 'alongside') {
         s.fireCd -= dt;

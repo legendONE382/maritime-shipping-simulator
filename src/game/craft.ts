@@ -376,6 +376,109 @@ export function buildHelicopter(): HeliModel {
   return { group: g, rotor, tail };
 }
 
+/** Enemy attack helicopter with gun pods and rocket pods. */
+export interface AttackHeliModel {
+  group: THREE.Group;
+  rotor: THREE.Group;
+  tail: THREE.Group;
+}
+
+export function buildAttackHeli(): AttackHeliModel {
+  const g = new THREE.Group();
+  g.rotation.order = 'YXZ';
+  const dark = mat(0x1a1a1a, 0.5, 0.5);
+  const metal = mat(0x3a3a3a, 0.4, 0.6);
+  const red = mat(0x8b0000, 0.6, 0.2);
+  const glass = mat(0x0a1a2a, 0.1, 0.85);
+  
+  /* Main body - more aggressive, gunship style */
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(1.2, 6, 6, 12), dark);
+  body.rotation.z = Math.PI / 2;
+  body.scale.set(1, 1.1, 0.8);
+  g.add(body);
+  
+  /* Cockpit - tandem seating, narrow */
+  const cockpit = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2), glass);
+  cockpit.rotation.z = -Math.PI / 2;
+  cockpit.position.set(3.5, 0.3, 0);
+  cockpit.scale.set(1.3, 1, 0.7);
+  g.add(cockpit);
+  
+  /* Tail boom */
+  const boom = cyl(0.28, 0.6, 8, dark, -6.5, 0.4, 0, g, 8);
+  boom.rotation.z = Math.PI / 2;
+  
+  /* Tail rotor */
+  const tail = new THREE.Group();
+  tail.position.set(-10.5, 1.6, 0.3);
+  box(0.1, 2.2, 0.18, dark, 0, 0, 0, tail);
+  box(2.2, 0.1, 0.18, dark, 0, 0, 0, tail);
+  g.add(tail);
+  
+  /* Main rotor */
+  const rotor = new THREE.Group();
+  rotor.position.y = 2.0;
+  cyl(0.3, 0.3, 0.25, dark, 0, 0, 0, rotor, 8);
+  const bladeGeo = new THREE.BoxGeometry(7.5, 0.06, 0.4);
+  bladeGeo.translate(3.75, 0, 0);
+  for (let k = 0; k < 4; k++) {
+    const b = new THREE.Mesh(bladeGeo, dark);
+    b.rotation.y = (k * Math.PI) / 2;
+    rotor.add(b);
+  }
+  g.add(rotor);
+  
+  /* Stub wings with weapon pylons */
+  for (const z of [-1.5, 1.5]) {
+    const wing = new THREE.Group();
+    const wingSurf = new THREE.Mesh(new THREE.BoxGeometry(5, 0.08, 1.2), dark);
+    wingSurf.rotation.z = Math.PI / 2;
+    wing.add(wingSurf);
+    /* Gun pod */
+    const gunPod = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 3, 8), metal);
+    gunPod.rotation.z = Math.PI / 2;
+    gunPod.position.set(1.5, -0.3, 0);
+    wing.add(gunPod);
+    /* Rocket pod */
+    const rocketPod = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.5, 0.5), red);
+    rocketPod.position.set(-1, -0.5, 0);
+    wing.add(rocketPod);
+    for (let r = 0; r < 7; r++) {
+      const rocket = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.6, 6), dark);
+      rocket.rotation.z = Math.PI / 2;
+      rocket.position.set(-2 + r * 0.35, -0.5, (r % 2 ? 0.15 : -0.15));
+      wing.add(rocket);
+    }
+    wing.position.set(-0.5, -0.2, z);
+    g.add(wing);
+  }
+  
+  /* Chin turret */
+  const chinTurret = new THREE.Group();
+  chinTurret.position.set(4.5, -0.8, 0);
+  const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.5, 0.6, 8), metal);
+  chinTurret.add(turretBase);
+  const turretGun = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.8, 8), dark);
+  turretGun.rotation.z = Math.PI / 2;
+  turretGun.position.set(1.2, 0, 0);
+  chinTurret.add(turretGun);
+  g.add(chinTurret);
+  
+  /* Red threat marker */
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff0000 }));
+  beacon.position.set(-10, 2.2, 0);
+  g.add(beacon);
+  
+  /* Search light */
+  const light = glow(0xff4444, 12);
+  light.position.set(4, -1.5, 0);
+  g.add(light);
+  
+  shadows(g);
+  g.scale.setScalar(1.75);
+  return { group: g, rotor, tail };
+}
+
 /* ------------------------------------------------------------- whale --- */
 
 export interface WhaleModel {
