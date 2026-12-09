@@ -1285,7 +1285,7 @@ export class Game {
     const fx = Math.cos(this.heading);
     const fy = Math.sin(this.heading);
     const w = this.combat.weapon;
-    /* muzzle per mount: deck gun on the bow wings, CIWS atop the bridge, VLS just aft of it */
+    /* muzzle per mount: deck gun on the bow wings, CIWS atop the bridge, VLS just aft of it, bomb bay amidships */
     let mx: number;
     let my = 20;
     let mz: number;
@@ -1297,6 +1297,10 @@ export class Game {
       mx = this.pos.x + fx * 40;
       mz = this.pos.y + fy * 40;
       my = 12;
+    } else if (w.kind === 'bomb') {
+      mx = this.pos.x;
+      mz = this.pos.y;
+      my = 18;
     } else {
       /* cannon fires from the wing gun facing the crosshair */
       const aim = this.combat.getAimPoint();
