@@ -389,6 +389,7 @@ export class Game {
   private boosting = false;
   private elapsed = 0;
   private fouledT = 0;
+  private touchFireHeld = false;
 
   // damage visuals
   private damageSmoke: ParticleField;
@@ -991,6 +992,11 @@ export class Game {
 
   setKey(code: string, down: boolean) {
     this.keys[code] = down;
+  }
+
+  setTouchFireHeld(down: boolean) {
+    this.touchFireHeld = down;
+    if (down) this.combat.setHeld(true);
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
@@ -1760,6 +1766,9 @@ export class Game {
     /* held triggers: space/G/X keep the guns cycling; so does a long mouse press */
     if (this.keys['Space'] || this.keys['KeyG'] || this.keys['KeyX']) this.combat.setHeld(true);
     if (this.camDragging && !this.mouseDragged && this.camTouchCount === 1 && performance.now() - this.mouseDownAt > 340) this.combat.setHeld(true);
+
+    /* also allow direct held trigger from touch UI - the onKey callback sets this.touchFireHeld */
+    if (this.touchFireHeld) this.combat.setHeld(true);
 
     const throttleRate = this.boosting ? 1.4 : 1.0;
     if (up) this.throttleTarget = Math.min(1, this.throttleTarget + dt * 1.2 * throttleRate);

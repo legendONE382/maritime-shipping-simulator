@@ -406,6 +406,7 @@ export default function App() {
           onWeapon={(i) => gameRef.current?.selectWeapon(i)}
           onFullscreen={toggleFullscreen}
           onKey={(c, d) => gameRef.current?.setKey(c, d)}
+          onTouchFireHeld={(down) => gameRef.current?.setTouchFireHeld(down)}
           onZoomIn={() => gameRef.current?.zoomCamera(-60)}
           onZoomOut={() => gameRef.current?.zoomCamera(60)}
           onResetCam={() => gameRef.current?.resetCamera()}
