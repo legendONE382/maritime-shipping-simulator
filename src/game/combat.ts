@@ -747,13 +747,13 @@ export class CombatSystem {
         targetKey: key,
         kind: w.kind,
       });
-      this.tracers.push(sx, sy, sz, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 1, w.kind === 'ciws' ? 1.4 : 3.0);
+      this.tracers.push(sx, sy, sz, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 1, w.kind === 'ciws' ? 2.5 : 5.0);
     }
 
     /* Enhanced muzzle flash with multiple layers */
     const flashIntensity = w.kind === 'cannon' ? 1.0 : w.kind === 'ciws' ? 0.6 : 0.8;
-    this.flashes.push({ x: sx, y: sy, z: sz, life: 0, max: 0.2 * flashIntensity, color: MUZZLE_COLOR, size: 30 * flashIntensity });
-    this.flashes.push({ x: sx, y: sy + 1, z: sz, life: 0, max: 0.12 * flashIntensity, color: new THREE.Color(0xffffaa), size: 18 * flashIntensity });
+    this.flashes.push({ x: sx, y: sy, z: sz, life: 0, max: 0.25 * flashIntensity, color: MUZZLE_COLOR, size: 45 * flashIntensity });
+    this.flashes.push({ x: sx, y: sy + 1, z: sz, life: 0, max: 0.15 * flashIntensity, color: new THREE.Color(0xffffaa), size: 28 * flashIntensity });
     
     /* Muzzle smoke puff */
     for (let i = 0; i < (w.kind === 'cannon' ? 3 : w.kind === 'ciws' ? 1 : 2); i++) {
@@ -767,13 +767,13 @@ export class CombatSystem {
     }
     
     /* muzzle tracer streak so the shot reads at a distance */
-    for (let s = 0; s < 6; s++) {
-      const f = s / 6;
-      this.tracers.push(sx + nx * f * 35, sy + f * vy * 0.03, sz + nz * f * 35, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 0.95, 1.6);
+    for (let s = 0; s < 8; s++) {
+      const f = s / 8;
+      this.tracers.push(sx + nx * f * 45, sy + f * vy * 0.03, sz + nz * f * 45, w.kind === 'ciws' ? CIWS_COLOR : CANNON_COLOR, 0.98, 2.5);
     }
     /* muzzle light: a bright blink at the gun */
-    this.flashLight.position.set(sx, sy + 3, sz);
-    this.flashT = Math.max(this.flashT, 0.12 * flashIntensity);
+    this.flashLight.position.set(sx, sy + 4, sz);
+    this.flashT = Math.max(this.flashT, 0.2 * flashIntensity);
     return w.burst;
   }
 
@@ -828,13 +828,14 @@ export class CombatSystem {
     }
     
     /* Launch exhaust trail */
-    for (let i = 0; i < 8; i++) {
-      this.bursts.push(sx, sy + 4 + i * 2, sz, MISSILE_COLOR, 0.7, 8);
-      this.bursts.push(sx, sy + 3 + i * 2, sz, new THREE.Color(0xffaa00), 0.5, 12);
+    for (let i = 0; i < 12; i++) {
+      this.bursts.push(sx, sy + 4 + i * 2, sz, MISSILE_COLOR, 0.8, 12);
+      this.bursts.push(sx, sy + 3 + i * 2, sz, new THREE.Color(0xffaa00), 0.6, 18);
+      this.bursts.push(sx, sy + 2 + i * 2, sz, new THREE.Color(0xff6600), 0.4, 24);
     }
     
-    this.flashLight.position.set(sx, sy + 10, sz);
-    this.flashT = Math.max(this.flashT, 0.4);
+    this.flashLight.position.set(sx, sy + 12, sz);
+    this.flashT = Math.max(this.flashT, 0.6);
     
     this.host.audio.missile?.();
     this.host.say('missile');
@@ -880,18 +881,20 @@ export class CombatSystem {
     }
     
     /* Bomb bay release effects */
-    this.flashes.push({ x: sx, y: sy + 1, z: sz, life: 0, max: 0.25, color: MUZZLE_COLOR, size: 35 });
-    for (let i = 0; i < 8; i++) {
+    this.flashes.push({ x: sx, y: sy + 1, z: sz, life: 0, max: 0.35, color: MUZZLE_COLOR, size: 50 });
+    this.flashes.push({ x: sx, y: sy + 2, z: sz, life: 0, max: 0.2, color: new THREE.Color(0xffaa00), size: 35 });
+    for (let i = 0; i < 12; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const rad = 1.5 + Math.random() * 3;
+      const rad = 2 + Math.random() * 4;
       this.host.debris.spawn(
-        sx + Math.cos(ang) * rad, sy + 0.5 + Math.random() * 1.5, sz + Math.sin(ang) * rad,
-        Math.cos(ang) * 4, 3 + Math.random() * 6, Math.sin(ang) * 4,
-        0.8, 2, 0.7
+        sx + Math.cos(ang) * rad, sy + 0.5 + Math.random() * 2, sz + Math.sin(ang) * rad,
+        Math.cos(ang) * 6, 4 + Math.random() * 8, Math.sin(ang) * 6,
+        1.0, 3, 0.9
       );
     }
-    this.flashLight.position.set(sx, sy + 5, sz);
-    this.flashT = Math.max(this.flashT, 0.2);
+    this.host.spray.spawn(sx, sy + 2, sz, 0, 8, 0, 1.0, 8, 0.6);
+    this.flashLight.position.set(sx, sy + 6, sz);
+    this.flashT = Math.max(this.flashT, 0.3);
   }
 
   /* ---------------------------------------------------------- update -- */
@@ -1045,16 +1048,18 @@ export class CombatSystem {
           s.y += s.vy * dt;
           s.z += s.vz * dt;
           /* falling trail */
-          this.tracers.push(s.x, s.y, s.z, new THREE.Color(0x554433), 0.6, 2.0);
+          this.tracers.push(s.x, s.y, s.z, new THREE.Color(0x554433), 0.8, 3.5);
+          this.bursts.push(s.x, s.y - 1, s.z, new THREE.Color(0x332211), 0.4, 5.0);
           
           if (s.y <= 1.5 || s.life > s.maxLife) {
             /* Impact! */
-            this.blast(s.x, s.z, 35, 1.8);
-            this.host.audio.explosion?.(1.2);
+            this.blast(s.x, s.z, 45, 2.2);
+            this.host.audio.explosion?.(1.5);
+            this.host.shake = Math.max(this.host.shake, 0.5);
             consumed = true;
           }
         } else if (s.life > s.maxLife) {
-          this.blast(s.x, s.z, 35, 1.8);
+          this.blast(s.x, s.z, 45, 2.2);
           consumed = true;
         }
       }

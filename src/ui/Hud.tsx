@@ -373,15 +373,22 @@ function Ability({
   );
 }
 
-function HoldButton({ code, onKey, children, className }: { code: string; onKey: (c: string, d: boolean) => void; children: React.ReactNode; className?: string }) {
+function HoldButton({ code, onKey, onFireHeld, children, className }: { code: string; onKey: (c: string, d: boolean) => void; onFireHeld?: (down: boolean) => void; children: React.ReactNode; className?: string }) {
   return (
     <button
       onPointerDown={(e) => {
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
         onKey(code, true);
+        if (code === 'KeyX' && onFireHeld) onFireHeld(true);
       }}
-      onPointerUp={() => onKey(code, false)}
-      onPointerCancel={() => onKey(code, false)}
+      onPointerUp={() => {
+        onKey(code, false);
+        if (code === 'KeyX' && onFireHeld) onFireHeld(false);
+      }}
+      onPointerCancel={() => {
+        onKey(code, false);
+        if (code === 'KeyX' && onFireHeld) onFireHeld(false);
+      }}
       onContextMenu={(e) => e.preventDefault()}
       className={`touch-btn grid place-items-center rounded-full border border-white/25 bg-black/40 text-white/90 backdrop-blur-sm active:bg-cyan-400/30 ${className ?? ''}`}
     >
@@ -575,6 +582,7 @@ export function Hud({
   onWeapon,
   onFullscreen,
   onKey,
+  onTouchFireHeld,
   onZoomIn,
   onZoomOut,
   onResetCam,
@@ -596,6 +604,7 @@ export function Hud({
   onWeapon: (i: number) => void;
   onFullscreen?: () => void;
   onKey: (code: string, down: boolean) => void;
+  onTouchFireHeld?: (down: boolean) => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onResetCam?: () => void;
@@ -858,7 +867,7 @@ export function Hud({
               </div>
               <div className="pointer-events-auto absolute bottom-4 right-3 flex items-end gap-3">
                 <div className="flex flex-col items-center gap-2">
-                  <HoldButton code="KeyX" onKey={onKey} className="h-[52px] w-[52px] border-red-300/35 bg-red-500/12 text-[20px] active:bg-red-400/20">
+                  <HoldButton code="KeyX" onKey={onKey} onFireHeld={onTouchFireHeld} className="h-[52px] w-[52px] border-red-300/35 bg-red-500/12 text-[20px] active:bg-red-400/20">
                     <SvgIcon paths={ICONS[t.weaponSlot === 3 ? 'BOMB' : t.weaponSlot === 2 ? 'MSL' : t.weaponSlot === 1 ? 'CIWS' : 'GUN']} size={22} className="mx-auto text-red-100/90" />
                   </HoldButton>
                   <button onClick={() => onWeapon((t.weaponSlot + 1) % 4)} className="touch-btn digits rounded-lg border border-white/20 bg-black/45 px-2 py-1 text-[9px] tracking-wider text-cyan-100">

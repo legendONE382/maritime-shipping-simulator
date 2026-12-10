@@ -389,6 +389,7 @@ export class Game {
   private boosting = false;
   private elapsed = 0;
   private fouledT = 0;
+  private touchFireHeld = false;
 
   // damage visuals
   private damageSmoke: ParticleField;
@@ -993,6 +994,11 @@ export class Game {
     this.keys[code] = down;
   }
 
+  setTouchFireHeld(down: boolean) {
+    this.touchFireHeld = down;
+    if (down) this.combat.setHeld(true);
+  }
+
   private handleKeyDown = (e: KeyboardEvent) => {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Equal', 'Minus', 'KeyR'].includes(e.code)) e.preventDefault();
     if (e.repeat) return;
@@ -1285,7 +1291,7 @@ export class Game {
     const fx = Math.cos(this.heading);
     const fy = Math.sin(this.heading);
     const w = this.combat.weapon;
-    /* muzzle per mount: deck gun on the bow wings, CIWS atop the bridge, VLS just aft of it */
+    /* muzzle per mount: deck gun on the bow wings, CIWS atop the bridge, VLS just aft of it, bomb bay amidships */
     let mx: number;
     let my = 20;
     let mz: number;
@@ -1297,6 +1303,10 @@ export class Game {
       mx = this.pos.x + fx * 40;
       mz = this.pos.y + fy * 40;
       my = 12;
+    } else if (w.kind === 'bomb') {
+      mx = this.pos.x;
+      mz = this.pos.y;
+      my = 18;
     } else {
       /* cannon fires from the wing gun facing the crosshair */
       const aim = this.combat.getAimPoint();
@@ -1756,6 +1766,9 @@ export class Game {
     /* held triggers: space/G/X keep the guns cycling; so does a long mouse press */
     if (this.keys['Space'] || this.keys['KeyG'] || this.keys['KeyX']) this.combat.setHeld(true);
     if (this.camDragging && !this.mouseDragged && this.camTouchCount === 1 && performance.now() - this.mouseDownAt > 340) this.combat.setHeld(true);
+
+    /* also allow direct held trigger from touch UI - the onKey callback sets this.touchFireHeld */
+    if (this.touchFireHeld) this.combat.setHeld(true);
 
     const throttleRate = this.boosting ? 1.4 : 1.0;
     if (up) this.throttleTarget = Math.min(1, this.throttleTarget + dt * 1.2 * throttleRate);
